@@ -54,7 +54,7 @@ namespace HuaweiBootloader_Bruteforce
             }
         }
         /// --------------------------------------------------------------------------------------------------------------------------------------////
-        public static void ExecuteFastBootUnlock(long oemCode, ref bool success, ref List<long> generatedOemList, string fastbooDir)
+        public static void ExecuteFastBootUnlock(long oemCode, ref int success, ref List<long> generatedOemList, string fastbooDir)
         {
             if(fastbooDir == null)
             {
@@ -83,10 +83,10 @@ namespace HuaweiBootloader_Bruteforce
             }
             Console.WriteLine(output);
 
-            if (output.Contains("sucess"))
+            if (output.Contains("success"))
             {
                 File.WriteAllText(AppContext.BaseDirectory + $"oemcode_successful_{imei}.txt", $"OEM Unlock Code for IMEI={imei} : {oemCode}");
-                success = true;
+                success = 1;
             }
             if (output.Contains("Invalid key"))
             {
@@ -203,30 +203,50 @@ namespace HuaweiBootloader_Bruteforce
             /// --------------------------------------------------------------------------------------------------------------------------------------////
 
 
-                int count = 0;
-                int countMax = generatedOemList.Count;
-                bool success = false;
+            int count = 0;
+            int countMax = generatedOemList.Count;
+            int success = 0;
 
-                Thread savingThread = new Thread(SaveUntestedCodes);
-                savingThread.Start();
+            var codesToTest = generatedOemList.ToArray();
 
-                Parallel.ForEach(generatedOemList, new ParallelOptions { MaxDegreeOfParallelism = 16 }, (long currentOem) =>
+            CancellationTokenSource cts = new CancellationTokenSource();
+
+            Thread savingThread = new Thread(() => SaveUntestedCodes());
+            savingThread.Start();
+
+            Parallel.ForEach(
+                codesToTest,
+                new ParallelOptions
                 {
-                    if (success == false)
-                    {
-                        Console.ForegroundColor = ConsoleColor.Yellow;
-                        Console.WriteLine($"Processing {currentOem} on thread {Thread.CurrentThread.ManagedThreadId}");
-                        Console.ResetColor();
-                        count += 1;
-                        Console.Title = $"Processing: {count} / {countMax}";
+                    MaxDegreeOfParallelism = 16
+                },
+                currentCode =>
+                {
+                    if (Volatile.Read(ref success) != 0)
+                        return;
 
-                        ExecuteFastBootUnlock(currentOem, ref success, ref generatedOemList, fastbootFolder);
-                    }
-                    else
-                    {
-                        savingThread.Abort();
-                    }
-                });
+                    int currentCount = Interlocked.Increment(ref count);
+
+                    Console.WriteLine(
+                        $"Processing {currentCode} on thread {Thread.CurrentThread.ManagedThreadId}"
+                    );
+
+                    Console.Title = $"Processing: {currentCount} / {countMax}";
+
+                    ExecuteFastBootUnlock(
+                        currentCode,
+                        ref success,
+                        ref generatedOemList,
+                        fastbootFolder
+                    );
+
+                    if (Volatile.Read(ref success) != 0)
+                        cts.Cancel();
+                }
+            );
+
+            cts.Cancel();
+            savingThread.Join();
             /// --------------------------------------------------------------------------------------------------------------------------------------////
             try
             {
